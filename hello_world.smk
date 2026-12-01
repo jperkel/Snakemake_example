@@ -1,64 +1,71 @@
 ###########################
-# 'Hello, world!' Snakemake example
-# 
-# By Jeffrey M. Perkel, with help from Johannes Koester
-# (Inspired/assisted by the Nextflow tutorial: https://www.nextflow.io/docs/latest/getstarted.html) 
+# 'Hello, world!' Snakemake example - containerized, with the hostnames of the nodes involved
+#
+# Forked from https://github.com/jperkel/Snakemake_example
+#
+# Changes:
+#   - all rules run in a container (needs --software-deployment-method apptainer)
+#   - every rule records the node it ran on, the final file lists them
+#   - plain strings instead of set/generator syntax in input/output
 ###########################
 
-#
-# Snakefiles allow you to blend rules with Python code. This code constructs the 'Hello, world' message
-# and figures out how many temporary files will be needed to store it in the 'split' rule, and what their
-# names will be.
-#
+# Container for all rules. Alpine (busybox) provides echo, split, tr and uname.
+# uname -n inside Apptainer returns the host's node name.
+container: "docker://alpine:3.20"
+
 hello_string = "Hello, world, my name is"
-chunk_len = 6 # number of bytes per file chunk in rule 'split'
+chunk_len = 6  # number of bytes per file chunk in rule 'split'
 tmpfile = "hello-world.tmp"
 
-with open("name.txt","r") as f:
-    name = f.readline() # read first line of name.txt
+with open("name.txt") as f:
+    name = f.readline().strip()  # first line of name.txt
 
-# if there's a trailing carriage return, strip it out...
-name = name.strip()
-msg = hello_string + ' ' + name + '!'
+msg = f"{hello_string} {name}!"
 
-nFiles = int(len(msg)/chunk_len)+1
+# echo adds a newline, so the file has len(msg) + 1 bytes
+n_files = (len(msg) + 1 + chunk_len - 1) // chunk_len
 letters = "abcdefghijklmnopqrstuvwxyz"
-chunks = ["a{letter}".format(letter = letter) for letter in letters[0:nFiles]]
+chunks = [f"chunk_a{letter}" for letter in letters[:n_files]]
 
-#
-# Rules.
-#
+
 rule all:
     input:
-        "hello-world.txt"
-#
-# ht Titus Brown (https://hackmd.io/7k6JKE07Q4aCgyNmKQJ8Iw)
-# 
+        "hello-world.txt",
+
+
 rule clean:
     shell:
-        "rm -f chunk_a* {tmpfile} hello-world.txt"
-#
-# {tmpfile}, {msg} and {output} are variables; Snakemake fills in their values
-# when it executes the rule
-#
+        "rm -rf chunk_a* {tmpfile} hello-world.txt hosts"
+
+
 rule helloworld:
     output:
-        {tmpfile}
+        msg=tmpfile,
+        host="hosts/helloworld.txt",
     shell:
-        'echo {msg} > {output}'
+        "echo '{msg}' > {output.msg} && "
+        "echo \"helloworld: $(uname -n)\" > {output.host}"
+
 
 rule split:
     input:
-        {tmpfile}
+        tmpfile,
     output:
-        "chunk_{chunk}".format(chunk = chunk) for chunk in chunks
+        chunks=chunks,
+        host="hosts/split.txt",
     shell:
-        'echo `cat {input}` | split -b {chunk_len} - chunk_'        
+        "split -b {chunk_len} {input} chunk_ && "
+        "echo \"split:      $(uname -n)\" > {output.host}"
+
 
 rule toupper:
     input:
-        "chunk_{chunk}".format(chunk = chunk) for chunk in chunks 
+        chunks=chunks,
+        hosts=["hosts/helloworld.txt", "hosts/split.txt"],
     output:
-        "hello-world.txt"
+        "hello-world.txt",
     shell:
-        'echo `cat {input}` | tr "[:lower:]" "[:upper:]" >> {output}'
+        "cat {input.chunks} | tr a-z A-Z > {output} && "
+        "echo 'Ran on:' >> {output} && "
+        "cat {input.hosts} >> {output} && "
+        "echo \"toupper:    $(uname -n)\" >> {output}"
